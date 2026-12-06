@@ -67,17 +67,23 @@ android {
         it.maxHeapSize = "1536m"
         it.jvmArgs("-XX:+UseG1GC", "-XX:MaxMetaspaceSize=512m")
         it.systemProperty("java.awt.headless", "true")
-        val userM2 = file("${System.getProperty("user.home")}/.m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7")
-        val containerM2 = file("/home/appuser/.m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7")
-        val roboDir = listOf(userM2, containerM2).firstOrNull { dir ->
-          file("${dir}/android-all-instrumented-16-robolectric-13921718-i7.jar").exists()
-        }
-        if (roboDir != null) {
-          it.systemProperty("robolectric.offline", "true")
-          it.systemProperty("robolectric.dependency.dir", roboDir.absolutePath)
+        val explicitRoboDir = System.getProperty("robolectric.dependency.dir")
+        if (!explicitRoboDir.isNullOrBlank()) {
+          it.systemProperty("robolectric.offline", System.getProperty("robolectric.offline") ?: "true")
+          it.systemProperty("robolectric.dependency.dir", explicitRoboDir)
         } else {
-          it.systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
-          it.systemProperty("robolectric.dependency.repo.id", "google-maven-central-mirror")
+          val userM2 = file("${System.getProperty("user.home")}/.m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7")
+          val containerM2 = file("/home/appuser/.m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7")
+          val roboDir = listOf(userM2, containerM2).firstOrNull { dir ->
+            file("${dir}/android-all-instrumented-16-robolectric-13921718-i7.jar").exists()
+          }
+          if (roboDir != null) {
+            it.systemProperty("robolectric.offline", "true")
+            it.systemProperty("robolectric.dependency.dir", roboDir.absolutePath)
+          } else {
+            it.systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
+            it.systemProperty("robolectric.dependency.repo.id", "google-maven-central-mirror")
+          }
         }
       }
     }
