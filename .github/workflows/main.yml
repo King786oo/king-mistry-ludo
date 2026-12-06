@@ -221,20 +221,31 @@ jobs:
           df -h .
           free -h
           java -version
-          echo "=== Building Debug APK ==="
-          ${GRADLE_CMD} assembleDebug \
-            --no-daemon --max-workers=1 \
-            -Dorg.gradle.parallel=false \
-            -Dorg.gradle.configuration-cache=false \
-            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1024m -XX:+UseG1GC -Dfile.encoding=UTF-8" \
-            --info --stacktrace --console=plain
-          echo "=== Building Release APK ==="
-          ${GRADLE_CMD} assembleRelease \
-            --no-daemon --max-workers=1 \
-            -Dorg.gradle.parallel=false \
-            -Dorg.gradle.configuration-cache=false \
-            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1024m -XX:+UseG1GC -Dfile.encoding=UTF-8" \
-            --info --stacktrace --console=plain
+          run_gradle() {
+            local LABEL="$1"
+            shift
+            echo "=== ${LABEL} ==="
+            set +e
+            ${GRADLE_CMD} "$@" \
+              --no-daemon --max-workers=1 \
+              --no-build-cache \
+              -Dorg.gradle.caching=false \
+              -Dorg.gradle.parallel=false \
+              -Dorg.gradle.configuration-cache=false \
+              -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1024m -XX:+UseG1GC -Dfile.encoding=UTF-8" \
+              --info --stacktrace --console=plain 2>&1 | tee /tmp/gradle-build.log
+            local STATUS=${PIPESTATUS[0]}
+            set -e
+            if [ "$STATUS" -ne 0 ]; then
+              echo "=== ${LABEL} FAILED (exit ${STATUS}) — Root Error Summary ==="
+              grep -nE "^e:|FAILURE:|Execution failed|Caused by:|What went wrong:|ERROR:|Exception|Could not " /tmp/gradle-build.log | tail -n 80 || true
+              echo "=== Last 120 lines of ${LABEL} log ==="
+              tail -n 120 /tmp/gradle-build.log || true
+              exit "$STATUS"
+            fi
+          }
+          run_gradle "Building Debug APK" assembleDebug
+          run_gradle "Building Release APK" assembleRelease
           echo "=== Built APKs ==="
           ls -lh app/build/outputs/apk/debug/*.apk app/build/outputs/apk/release/*.apk
 
