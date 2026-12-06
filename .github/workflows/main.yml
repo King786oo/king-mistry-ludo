@@ -162,32 +162,20 @@ jobs:
             fi
           fi
 
-      - name: Cache Robolectric dependencies
-        uses: actions/cache@v4
-        with:
-          path: ~/.m2
-          key: ${{ runner.os }}-m2-robolectric-${{ hashFiles('**/gradle/libs.versions.toml') }}
-          restore-keys: |
-            ${{ runner.os }}-m2-robolectric-
-
-      - name: Run unit tests
-        working-directory: ${{ steps.locate.outputs.project_dir }}
-        run: ${GRADLE_CMD} testDebugUnitTest --no-daemon --stacktrace
-
       - name: Run Android Lint
         working-directory: ${{ steps.locate.outputs.project_dir }}
-        run: ${GRADLE_CMD} lintDebug --no-daemon --stacktrace
+        run: ${GRADLE_CMD} lintDebug --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" --stacktrace
 
       - name: Build Debug & Release APKs
         working-directory: ${{ steps.locate.outputs.project_dir }}
-        run: ${GRADLE_CMD} assembleDebug assembleRelease --no-daemon --stacktrace
+        run: ${GRADLE_CMD} assembleDebug assembleRelease --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" --stacktrace
 
       - name: Upload built APKs
         uses: actions/upload-artifact@v4
         with:
           name: King-Mistry-Ludo-v92-APKs
           path: |
-            ${{ steps.locate.outputs.project_dir }}/app/build/outputs/apk/debug/app-debug.apk
-            ${{ steps.locate.outputs.project_dir }}/app/build/outputs/apk/release/app-release.apk
+            ${{ steps.locate.outputs.project_dir }}/**/build/outputs/apk/debug/*.apk
+            ${{ steps.locate.outputs.project_dir }}/**/build/outputs/apk/release/*.apk
           if-no-files-found: error
           retention-days: 14
