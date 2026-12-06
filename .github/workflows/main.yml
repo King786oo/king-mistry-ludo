@@ -156,6 +156,11 @@ jobs:
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           echo "Using SDK_ROOT=${SDK_ROOT}"
           mkdir -p "${SDK_ROOT}/licenses"
+          for HASH in "24333f8a63b6825ea9c5514f83c2829b004d1fee" "d56f5187479451eabf01fb78af6dfcb131a6481e"; do
+            if [ ! -f "${SDK_ROOT}/licenses/android-sdk-license" ] || ! grep -qx "$HASH" "${SDK_ROOT}/licenses/android-sdk-license"; then
+              echo "$HASH" >> "${SDK_ROOT}/licenses/android-sdk-license"
+            fi
+          done
           SDKMANAGER_BIN=""
           if command -v sdkmanager >/dev/null 2>&1; then
             SDKMANAGER_BIN=$(command -v sdkmanager)
@@ -165,11 +170,11 @@ jobs:
           if [ -n "$SDKMANAGER_BIN" ] && [ -x "$SDKMANAGER_BIN" ]; then
             echo "Using sdkmanager: ${SDKMANAGER_BIN}"
             set +e
-            yes | "$SDKMANAGER_BIN" --sdk_root="${SDK_ROOT}" --licenses
+            yes | "$SDKMANAGER_BIN" --sdk_root="${SDK_ROOT}" --licenses >/dev/null 2>&1
             LICENSE_STATUS=$?
             set -e
             echo "sdkmanager --licenses exited with status ${LICENSE_STATUS}"
-            "$SDKMANAGER_BIN" --sdk_root="${SDK_ROOT}" "platforms;android-36.1" "build-tools;36.0.0" || echo "::warning::Pre-installing android-36.1 returned non-zero; Gradle AGP will resolve SDK if needed"
+            "$SDKMANAGER_BIN" --sdk_root="${SDK_ROOT}" --install "platforms;android-36.1" "build-tools;36.0.0" || echo "::warning::Pre-installing android-36.1 returned non-zero; Gradle AGP will resolve SDK if needed"
           else
             echo "::warning::sdkmanager binary not found under ${SDK_ROOT}"
           fi
@@ -228,19 +233,22 @@ jobs:
             set +e
             ${GRADLE_CMD} "$@" \
               --no-daemon --max-workers=1 \
-              --no-build-cache \
+              --no-build-cache --no-configuration-cache \
               -Dorg.gradle.caching=false \
               -Dorg.gradle.parallel=false \
               -Dorg.gradle.configuration-cache=false \
-              -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1024m -XX:+UseG1GC -Dfile.encoding=UTF-8" \
-              --info --stacktrace --console=plain 2>&1 | tee /tmp/gradle-build.log
+              -Dorg.gradle.workers.max=1 \
+              -Pandroid.aapt2ThreadPoolSize=1 \
+              -Dkotlin.compiler.execution.strategy=in-process \
+              -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=768m -XX:+UseG1GC -Dfile.encoding=UTF-8" \
+              --stacktrace --console=plain 2>&1 | tee /tmp/gradle-build.log
             local STATUS=${PIPESTATUS[0]}
             set -e
             if [ "$STATUS" -ne 0 ]; then
-              echo "=== ${LABEL} FAILED (exit ${STATUS}) — Root Error Summary ==="
-              grep -nE "^e:|FAILURE:|Execution failed|Caused by:|What went wrong:|ERROR:|Exception|Could not " /tmp/gradle-build.log | tail -n 80 || true
-              echo "=== Last 120 lines of ${LABEL} log ==="
-              tail -n 120 /tmp/gradle-build.log || true
+              echo "=== ${LABEL} FAILED (exit ${STATUS}) — Failed Task & Cause ==="
+              grep -nE "^> Task .* FAILED|^e:|FAILURE:|Execution failed|Caused by:|What went wrong:|ERROR:|Could not " /tmp/gradle-build.log | tail -n 80 || true
+              echo "=== Last 150 lines of ${LABEL} log ==="
+              tail -n 150 /tmp/gradle-build.log || true
               exit "$STATUS"
             fi
           }
@@ -248,6 +256,15 @@ jobs:
           run_gradle "Building Release APK" assembleRelease
           echo "=== Built APKs ==="
           ls -lh app/build/outputs/apk/debug/*.apk app/build/outputs/apk/release/*.apk
+
+      - name: Upload Gradle build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-failure-log
+          path: /tmp/gradle-build.log
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload built APKs
         uses: actions/upload-artifact@v4
