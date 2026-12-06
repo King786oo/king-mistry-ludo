@@ -54,7 +54,7 @@ jobs:
           fi
 
           HAS_WRAPPER="false"
-          if [ -f "${PROJECT_DIR}/gradlew" ] && [ -f "${PROJECT_DIR}/gradle/wrapper/gradle-wrapper.jar" ]; then
+          if [ -f "${PROJECT_DIR}/gradlew" ] && [ -f "${PROJECT_DIR}/gradle/wrapper/gradle-wrapper.jar" ] && unzip -tq "${PROJECT_DIR}/gradle/wrapper/gradle-wrapper.jar" >/dev/null 2>&1; then
             HAS_WRAPPER="true"
           fi
 
@@ -79,9 +79,13 @@ jobs:
           SECRET_GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
           if [ -f "debug.keystore.base64" ]; then
-            tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore || rm -f debug.keystore
+            if ! tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore; then
+              echo "::warning::Failed to base64-decode debug.keystore.base64; regenerating debug.keystore"
+              rm -f debug.keystore
+            fi
           fi
-          if [ ! -f "debug.keystore" ] || ! keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null 2>&1; then
+          if [ ! -f "debug.keystore" ] || ! keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey; then
+            echo "Generating fresh debug.keystore..."
             rm -f debug.keystore
             keytool -genkeypair -v \
               -keystore debug.keystore \
@@ -109,15 +113,17 @@ jobs:
           fi
 
           if [ "$USED_RELEASE_SECRET" = "true" ]; then
+            keytool -list -keystore release.jks -storepass "$ACTIVE_STORE_PASS" -alias "$ACTIVE_KEY_ALIAS"
             echo "STORE_PASSWORD=${ACTIVE_STORE_PASS}" >> "$GITHUB_ENV"
             echo "KEY_ALIAS=${ACTIVE_KEY_ALIAS}" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=${ACTIVE_KEY_PASS}" >> "$GITHUB_ENV"
-          elif [ -f "release.jks" ] && keytool -list -keystore release.jks -storepass "$ACTIVE_STORE_PASS" -alias "$ACTIVE_KEY_ALIAS" >/dev/null 2>&1; then
+            echo "Verified secret release.jks for release signing"
+          elif [ -f "release.jks" ] && keytool -list -keystore release.jks -storepass "$ACTIVE_STORE_PASS" -alias "$ACTIVE_KEY_ALIAS"; then
             echo "STORE_PASSWORD=${ACTIVE_STORE_PASS}" >> "$GITHUB_ENV"
             echo "KEY_ALIAS=${ACTIVE_KEY_ALIAS}" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=${ACTIVE_KEY_PASS}" >> "$GITHUB_ENV"
             echo "Verified repository release.jks for release signing"
-          elif [ -f "release.jks" ] && keytool -list -keystore release.jks -storepass android -alias androiddebugkey >/dev/null 2>&1; then
+          elif [ -f "release.jks" ] && keytool -list -keystore release.jks -storepass android -alias androiddebugkey; then
             echo "STORE_PASSWORD=android" >> "$GITHUB_ENV"
             echo "KEY_ALIAS=androiddebugkey" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=android" >> "$GITHUB_ENV"
@@ -140,22 +146,35 @@ jobs:
 
           if [ ! -f ".env" ] && [ -f ".env.example" ]; then
             cp .env.example .env
+            echo "Copied .env.example to .env"
           fi
 
-      - name: Accept Android SDK licenses
+          ls -lh debug.keystore release.jks
+
+      - name: Accept Android SDK licenses & ensure SDK 36.1
         run: |
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "Using SDK_ROOT=${SDK_ROOT}"
           mkdir -p "${SDK_ROOT}/licenses"
           SDKMANAGER_BIN=""
           if command -v sdkmanager >/dev/null 2>&1; then
             SDKMANAGER_BIN=$(command -v sdkmanager)
-          else
+          elif [ -d "${SDK_ROOT}/cmdline-tools" ]; then
             SDKMANAGER_BIN=$(find "${SDK_ROOT}/cmdline-tools" -maxdepth 3 -type f -name "sdkmanager" 2>/dev/null | head -n 1 || true)
           fi
           if [ -n "$SDKMANAGER_BIN" ] && [ -x "$SDKMANAGER_BIN" ]; then
-            yes | "$SDKMANAGER_BIN" --sdk_root="${SDK_ROOT}" --licenses >/dev/null 2>&1 || true
-            "$SDKMANAGER_BIN" --sdk_root="${SDK_ROOT}" "platforms;android-36.1" "build-tools;36.0.0" >/dev/null 2>&1 || true
+            echo "Using sdkmanager: ${SDKMANAGER_BIN}"
+            set +e
+            yes | "$SDKMANAGER_BIN" --sdk_root="${SDK_ROOT}" --licenses
+            LICENSE_STATUS=$?
+            set -e
+            echo "sdkmanager --licenses exited with status ${LICENSE_STATUS}"
+            "$SDKMANAGER_BIN" --sdk_root="${SDK_ROOT}" "platforms;android-36.1" "build-tools;36.0.0" || echo "::warning::Pre-installing android-36.1 returned non-zero; Gradle AGP will resolve SDK if needed"
+          else
+            echo "::warning::sdkmanager binary not found under ${SDK_ROOT}"
           fi
+          ls -la "${SDK_ROOT}/licenses" || true
+          ls -la "${SDK_ROOT}/platforms" || true
 
       - name: Setup Gradle (wrapper present)
         if: steps.locate.outputs.has_wrapper == 'true'
@@ -171,40 +190,53 @@ jobs:
         working-directory: ${{ steps.locate.outputs.project_dir }}
         run: |
           GRADLE_VER="${{ steps.locate.outputs.gradle_version }}"
+          USE_EXISTING="false"
           if [ -f "gradlew" ] && [ -f "gradle/wrapper/gradle-wrapper.jar" ]; then
             sed -i 's/\r$//' gradlew
             chmod +x gradlew
-            echo "GRADLE_CMD=./gradlew" >> "$GITHUB_ENV"
-            echo "Using existing ./gradlew"
-          else
-            echo "Gradle wrapper missing or incomplete; generating wrapper for Gradle ${GRADLE_VER}"
-            gradle wrapper --gradle-version "${GRADLE_VER}" --no-daemon
-            if [ -f "gradlew" ] && [ -f "gradle/wrapper/gradle-wrapper.jar" ]; then
-              sed -i 's/\r$//' gradlew
-              chmod +x gradlew
-              echo "GRADLE_CMD=./gradlew" >> "$GITHUB_ENV"
-              echo "Generated and enabled ./gradlew"
+            if ./gradlew --version --no-daemon; then
+              USE_EXISTING="true"
             else
-              echo "GRADLE_CMD=gradle" >> "$GITHUB_ENV"
-              echo "Falling back to system gradle command"
+              echo "::warning::Existing ./gradlew failed --version check; regenerating wrapper"
             fi
+          fi
+
+          if [ "$USE_EXISTING" = "true" ]; then
+            echo "GRADLE_CMD=./gradlew" >> "$GITHUB_ENV"
+            echo "Using verified ./gradlew"
+          else
+            echo "Generating Gradle wrapper for Gradle ${GRADLE_VER}"
+            gradle wrapper --gradle-version "${GRADLE_VER}" --no-daemon
+            sed -i 's/\r$//' gradlew
+            chmod +x gradlew
+            ./gradlew --version --no-daemon
+            echo "GRADLE_CMD=./gradlew" >> "$GITHUB_ENV"
+            echo "Generated and verified ./gradlew"
           fi
 
       - name: Build Debug & Release APKs
         working-directory: ${{ steps.locate.outputs.project_dir }}
         run: |
+          echo "=== System resources before build ==="
+          df -h .
+          free -h
+          java -version
+          echo "=== Building Debug APK ==="
           ${GRADLE_CMD} assembleDebug \
             --no-daemon --max-workers=1 \
             -Dorg.gradle.parallel=false \
             -Dorg.gradle.configuration-cache=false \
             -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1024m -XX:+UseG1GC -Dfile.encoding=UTF-8" \
-            --stacktrace
+            --info --stacktrace --console=plain
+          echo "=== Building Release APK ==="
           ${GRADLE_CMD} assembleRelease \
             --no-daemon --max-workers=1 \
             -Dorg.gradle.parallel=false \
             -Dorg.gradle.configuration-cache=false \
             -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1024m -XX:+UseG1GC -Dfile.encoding=UTF-8" \
-            --stacktrace
+            --info --stacktrace --console=plain
+          echo "=== Built APKs ==="
+          ls -lh app/build/outputs/apk/debug/*.apk app/build/outputs/apk/release/*.apk
 
       - name: Upload built APKs
         uses: actions/upload-artifact@v4
