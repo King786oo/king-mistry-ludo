@@ -126,7 +126,7 @@ dependencies {
   implementation(libs.coil.compose)
   implementation(libs.converter.moshi)
   implementation(libs.firebase.ai)
-  implementation(libs.firebase.database)
+  implementation("com.google.firebase:firebase-database")
   // Uncomment to use Firestore:
   // implementation(libs.firebase.firestore)
 
@@ -144,7 +144,7 @@ dependencies {
   implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
   // implementation(libs.play.services.location)
-  implementation(libs.play.services.ads)
+  implementation("com.google.android.gms:play-services-ads:23.6.0")
   // implementation(libs.play.billing)
   implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)
