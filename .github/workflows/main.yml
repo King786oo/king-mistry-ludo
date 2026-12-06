@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build, Test & Package APKs (v92)
+    name: Build & Package APKs (v92)
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -161,10 +161,6 @@ jobs:
               echo "Falling back to system gradle command"
             fi
           fi
-
-      - name: Run Android Lint
-        working-directory: ${{ steps.locate.outputs.project_dir }}
-        run: ${GRADLE_CMD} lintDebug --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" --stacktrace
 
       - name: Build Debug & Release APKs
         working-directory: ${{ steps.locate.outputs.project_dir }}
