@@ -24,6 +24,45 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Locate Android project & check Gradle wrapper
+        id: locate
+        run: |
+          PROJECT_DIR=""
+          if [ -f "settings.gradle.kts" ] || [ -f "settings.gradle" ]; then
+            PROJECT_DIR="."
+          else
+            SETTINGS_FILE=$(find . -maxdepth 4 \( -name "settings.gradle.kts" -o -name "settings.gradle" \) -print | head -n 1 || true)
+            if [ -n "$SETTINGS_FILE" ]; then
+              PROJECT_DIR=$(dirname "$SETTINGS_FILE")
+            else
+              GRADLEW_FILE=$(find . -maxdepth 4 -name "gradlew" -print | head -n 1 || true)
+              if [ -n "$GRADLEW_FILE" ]; then
+                PROJECT_DIR=$(dirname "$GRADLEW_FILE")
+              else
+                PROJECT_DIR="."
+              fi
+            fi
+          fi
+
+          GRADLE_VER="9.3.1"
+          PROPS_FILE="${PROJECT_DIR}/gradle/wrapper/gradle-wrapper.properties"
+          if [ -f "$PROPS_FILE" ]; then
+            PARSED_VER=$(sed -n 's/.*gradle-\([0-9][0-9.]*\)-.*/\1/p' "$PROPS_FILE" | head -n 1 || true)
+            if [ -n "$PARSED_VER" ]; then
+              GRADLE_VER="$PARSED_VER"
+            fi
+          fi
+
+          HAS_WRAPPER="false"
+          if [ -f "${PROJECT_DIR}/gradlew" ] && [ -f "${PROJECT_DIR}/gradle/wrapper/gradle-wrapper.jar" ]; then
+            HAS_WRAPPER="true"
+          fi
+
+          echo "project_dir=${PROJECT_DIR}" >> "$GITHUB_OUTPUT"
+          echo "gradle_version=${GRADLE_VER}" >> "$GITHUB_OUTPUT"
+          echo "has_wrapper=${HAS_WRAPPER}" >> "$GITHUB_OUTPUT"
+          echo "Detected PROJECT_DIR=${PROJECT_DIR}, GRADLE_VER=${GRADLE_VER}, HAS_WRAPPER=${HAS_WRAPPER}"
+
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
@@ -31,6 +70,7 @@ jobs:
           java-version: '21'
 
       - name: Prepare Android keystores & optional config
+        working-directory: ${{ steps.locate.outputs.project_dir }}
         env:
           SECRET_RELEASE_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
@@ -89,35 +129,65 @@ jobs:
             cp .env.example .env
           fi
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
-
-      - name: Setup Gradle
+      - name: Setup Gradle (wrapper present)
+        if: steps.locate.outputs.has_wrapper == 'true'
         uses: gradle/actions/setup-gradle@v4
+
+      - name: Setup Gradle (install Gradle when wrapper missing)
+        if: steps.locate.outputs.has_wrapper != 'true'
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ steps.locate.outputs.gradle_version }}
+
+      - name: Ensure Gradle wrapper & build command
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        run: |
+          GRADLE_VER="${{ steps.locate.outputs.gradle_version }}"
+          if [ -f "gradlew" ] && [ -f "gradle/wrapper/gradle-wrapper.jar" ]; then
+            sed -i 's/\r$//' gradlew
+            chmod +x gradlew
+            echo "GRADLE_CMD=./gradlew" >> "$GITHUB_ENV"
+            echo "Using existing ./gradlew"
+          else
+            echo "Gradle wrapper missing or incomplete; generating wrapper for Gradle ${GRADLE_VER}"
+            gradle wrapper --gradle-version "${GRADLE_VER}" --no-daemon
+            if [ -f "gradlew" ] && [ -f "gradle/wrapper/gradle-wrapper.jar" ]; then
+              sed -i 's/\r$//' gradlew
+              chmod +x gradlew
+              echo "GRADLE_CMD=./gradlew" >> "$GITHUB_ENV"
+              echo "Generated and enabled ./gradlew"
+            else
+              echo "GRADLE_CMD=gradle" >> "$GITHUB_ENV"
+              echo "Falling back to system gradle command"
+            fi
+          fi
 
       - name: Cache Robolectric dependencies
         uses: actions/cache@v4
         with:
           path: ~/.m2
-          key: ${{ runner.os }}-m2-robolectric-${{ hashFiles('gradle/libs.versions.toml') }}
+          key: ${{ runner.os }}-m2-robolectric-${{ hashFiles('**/gradle/libs.versions.toml') }}
           restore-keys: |
             ${{ runner.os }}-m2-robolectric-
 
       - name: Run unit tests
-        run: ./gradlew testDebugUnitTest --no-daemon --stacktrace
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        run: ${GRADLE_CMD} testDebugUnitTest --no-daemon --stacktrace
 
       - name: Run Android Lint
-        run: ./gradlew lintDebug --no-daemon --stacktrace
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        run: ${GRADLE_CMD} lintDebug --no-daemon --stacktrace
 
       - name: Build Debug & Release APKs
-        run: ./gradlew assembleDebug assembleRelease --no-daemon --stacktrace
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        run: ${GRADLE_CMD} assembleDebug assembleRelease --no-daemon --stacktrace
 
       - name: Upload built APKs
         uses: actions/upload-artifact@v4
         with:
           name: King-Mistry-Ludo-v92-APKs
           path: |
-            app/build/outputs/apk/debug/app-debug.apk
-            app/build/outputs/apk/release/app-release.apk
+            ${{ steps.locate.outputs.project_dir }}/app/build/outputs/apk/debug/app-debug.apk
+            ${{ steps.locate.outputs.project_dir }}/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 14
