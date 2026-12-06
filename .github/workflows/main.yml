@@ -1,60 +1,123 @@
-name: Build Release APK
+name: King Mistry Ludo Android CI
 
 on:
   push:
-    branches: [ "main", "master" ]
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
+    name: Build, Test & Package APKs (v92)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
-          java-version: '17'
           distribution: 'temurin'
+          java-version: '21'
+
+      - name: Prepare Android keystores & optional config
+        env:
+          SECRET_RELEASE_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          SECRET_GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -f "debug.keystore.base64" ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+            echo "Decoded debug.keystore from debug.keystore.base64"
+          elif [ ! -f "debug.keystore" ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            echo "Generated fallback debug.keystore"
+          fi
+
+          if [ -n "${SECRET_RELEASE_KEYSTORE_B64:-}" ]; then
+            echo "$SECRET_RELEASE_KEYSTORE_B64" | base64 -d > release.jks
+            echo "Decoded release.jks from RELEASE_KEYSTORE_BASE64 secret"
+          elif [ -f "release.jks" ]; then
+            echo "Using repository release.jks for release signing"
+          elif [ -f "debug.keystore" ]; then
+            cp debug.keystore release.jks
+            echo "STORE_PASSWORD=android" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=androiddebugkey" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=android" >> "$GITHUB_ENV"
+            echo "Using fallback debug keystore for release signing"
+          fi
+
+          if [ -n "${SECRET_STORE_PASSWORD:-}" ]; then
+            echo "STORE_PASSWORD=${SECRET_STORE_PASSWORD}" >> "$GITHUB_ENV"
+          fi
+          if [ -n "${SECRET_KEY_ALIAS:-}" ]; then
+            echo "KEY_ALIAS=${SECRET_KEY_ALIAS}" >> "$GITHUB_ENV"
+          fi
+          if [ -n "${SECRET_KEY_PASSWORD:-}" ]; then
+            echo "KEY_PASSWORD=${SECRET_KEY_PASSWORD}" >> "$GITHUB_ENV"
+          fi
+
+          if [ -n "${SECRET_GOOGLE_SERVICES_JSON:-}" ]; then
+            mkdir -p app
+            printf '%s' "$SECRET_GOOGLE_SERVICES_JSON" > app/google-services.json
+            echo "Wrote app/google-services.json from GOOGLE_SERVICES_JSON secret"
+          elif [ ! -f "app/google-services.json" ]; then
+            echo "Optional app/google-services.json not present; continuing with MissingGoogleServicesStrategy.WARN"
+          fi
+
+          if [ ! -f ".env" ] && [ -f ".env.example" ]; then
+            cp .env.example .env
+          fi
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
 
       - name: Setup Gradle
-        uses: gradle/gradle-build-action@v2
+        uses: gradle/actions/setup-gradle@v4
 
-      - name: Bypass Google Services Check
-        run: |
-          mkdir -p app
-          cat << 'EOF' > app/google-services.json
-          {
-            "project_info": {
-              "project_number": "123456789012",
-              "project_id": "king-mistry-ludo",
-              "storage_bucket": "king-mistry-ludo.appspot.com"
-            },
-            "client": [
-              {
-                "client_info": {
-                  "mobilesdk_app_id": "1:123456789012:android:abcdef1234567890",
-                  "android_client_info": {
-                    "package_name": "com.aistudio.ludoclassic.kzmr"
-                  }
-                },
-                "oauth_client": []
-              }
-            ]
-          }
-          EOF
+      - name: Cache Robolectric dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2
+          key: ${{ runner.os }}-m2-robolectric-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-m2-robolectric-
 
-      - name: Generate Dummy Keystore
-        run: |
-          keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US" || true
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest --no-daemon --stacktrace
 
-      - name: Build Debug APK
-        run: gradle assembleDebug -x processDebugGoogleServices -x processReleaseGoogleServices --no-daemon
+      - name: Run Android Lint
+        run: ./gradlew lintDebug --no-daemon --stacktrace
 
-      - name: Upload APK Artifact
+      - name: Build Debug & Release APKs
+        run: ./gradlew assembleDebug assembleRelease --no-daemon --stacktrace
+
+      - name: Upload built APKs
         uses: actions/upload-artifact@v4
         with:
-          name: release-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: King-Mistry-Ludo-v92-APKs
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 14
